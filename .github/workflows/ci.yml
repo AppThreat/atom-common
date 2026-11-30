@@ -25,6 +25,7 @@ jobs:
     - name: build
       run: |
         npm ci
+        npm test
         npm publish --dry-run
     - name: publish
       run: |
