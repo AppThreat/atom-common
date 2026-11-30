@@ -1,4 +1,4 @@
-import path, { join, sep, resolve, isAbsolute } from "node:path";
+import path from "node:path";
 import {
   readdirSync,
   statSync,
@@ -281,101 +281,131 @@ export const getAllFiles = (
 
 const DEFAULT_PATH_EXT = ".COM;.EXE;.BAT;.CMD";
 
-// Paths are compared by their real location when possible, so that a link
-// into an excluded tree cannot slip past the check.
-const toComparablePath = (somePath) => {
-  try {
-    return realpathSync(somePath);
-  } catch (error) {
-    return resolve(somePath);
-  }
+const defaultFileSystem = {
+  statSync,
+  accessSync,
+  realpathSync: realpathSync.native
 };
 
-const isInside = (child, root) => child === root || child.startsWith(root + sep);
+/**
+ * The absolute directories of a PATH value, in order. Empty and relative
+ * entries are dropped: an empty entry means the working directory on POSIX,
+ * and a relative one is resolved against it. On win32 the entries are split
+ * on ";" and surrounding double quotes are removed first.
+ *
+ * @param {string} pathEnv PATH value
+ * @param {string} [platform] Platform whose path rules apply
+ * @returns {string[]}
+ */
+export const searchPathEntries = (pathEnv, platform = process.platform) => {
+  if (!pathEnv) {
+    return [];
+  }
+  const isWindows = platform === "win32";
+  const pathModule = pathFor(platform);
+  return pathEnv
+    .split(isWindows ? ";" : ":")
+    .map((entry) => {
+      if (isWindows) {
+        entry = entry.trim();
+        if (entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"')) {
+          entry = entry.slice(1, -1);
+        }
+      }
+      return entry;
+    })
+    .filter((entry) => entry && pathModule.isAbsolute(entry));
+};
 
+/**
+ * Resolves a command to the absolute path of a regular file, or null.
+ *
+ * A name without a separator is looked up in the absolute PATH directories
+ * only, so the working directory is never searched; directories that lie
+ * under an excluded root (the input being scanned) are skipped, as is a
+ * candidate whose real path lies there. On win32 a name that carries an
+ * extension is tried as given first, then with each PATHEXT extension, then
+ * bare. A command given as a path is checked rather than trusted: it has to be
+ * a regular file outside the excluded roots.
+ *
+ * @param {string} command Command name or path
+ * @param {Object} [options]
+ * @param {string|string[]} [options.excludeRoot] Directories whose programs are never used
+ * @param {string} [options.pathEnv] PATH value, process.env.PATH by default
+ * @param {string} [options.pathExt] PATHEXT value, used on win32
+ * @param {string} [options.platform] Platform whose path rules apply
+ * @param {Object} [options.fileSystem] statSync, accessSync and realpathSync to use
+ * @returns {string|null}
+ */
 export const resolveCommandPath = (command, options = {}) => {
   if (!command) {
     return null;
   }
   const platform = options.platform || process.platform;
   const isWindows = platform === "win32";
+  const pathModule = pathFor(platform);
+  const fileSystem = { ...defaultFileSystem, ...(options.fileSystem || {}) };
+  const comparable = (somePath) => {
+    try {
+      return fileSystem.realpathSync(somePath);
+    } catch (error) {
+      return pathModule.resolve(somePath);
+    }
+  };
   const excludedRoots = []
     .concat(options.excludeRoot || [])
     .filter(Boolean)
-    .map(toComparablePath);
-  if (command.includes("/") || (isWindows && command.includes("\\"))) {
-    // An explicit path is verified rather than trusted: it has to exist as a
-    // regular file outside the excluded roots.
-    const resolvedPath = resolve(command);
-    let stats;
+    .map(comparable);
+  const isExcluded = (somePath) =>
+    excludedRoots.some((root) => isPathInside(somePath, root, platform));
+  const isRegularFile = (candidate) => {
     try {
-      stats = statSync(resolvedPath);
+      return fileSystem.statSync(candidate).isFile();
     } catch (error) {
-      return null;
+      return false;
     }
-    if (!stats.isFile()) {
-      return null;
-    }
-    const realCommandPath = toComparablePath(resolvedPath);
-    if (excludedRoots.some((root) => isInside(realCommandPath, root))) {
+  };
+  if (command.includes("/") || (isWindows && command.includes("\\"))) {
+    const resolvedPath = pathModule.resolve(command);
+    if (!isRegularFile(resolvedPath) || isExcluded(comparable(resolvedPath))) {
       return null;
     }
     return resolvedPath;
   }
   const searchPath =
     options.pathEnv !== undefined ? options.pathEnv : process.env.PATH;
-  if (!searchPath) {
-    return null;
-  }
-  const cwdRealPath = toComparablePath(process.cwd());
   const pathExt =
     options.pathExt !== undefined
       ? options.pathExt
       : process.env.PATHEXT || DEFAULT_PATH_EXT;
-  const extensions = isWindows
-    ? pathExt.split(";").map((extn) => extn.trim()).filter(Boolean)
-    : [];
-  for (const entry of searchPath.split(isWindows ? ";" : ":")) {
-    if (!entry || !isAbsolute(entry)) {
-      // An empty PATH entry means the working directory on POSIX, and a
-      // relative entry is never trusted.
+  let candidateNames = [command];
+  if (isWindows) {
+    const extensions = pathExt
+      .split(";")
+      .map((extn) => extn.trim())
+      .filter(Boolean)
+      .map((extn) => `${command}${extn}`);
+    candidateNames = pathModule.extname(command)
+      ? [command, ...extensions]
+      : [...extensions, command];
+  }
+  for (const entry of searchPathEntries(searchPath, platform)) {
+    if (isExcluded(comparable(entry))) {
       continue;
     }
-    const entryRealPath = toComparablePath(entry);
-    if (
-      excludedRoots.some((root) => isInside(entryRealPath, root)) ||
-      isInside(entryRealPath, cwdRealPath)
-    ) {
-      continue;
-    }
-    // On Windows the PATHEXT extensions are tried in order, then the bare
-    // name.
-    const candidateNames = extensions.length
-      ? [...extensions.map((extn) => `${command}${extn}`), command]
-      : [command];
     for (const candidateName of candidateNames) {
-      const candidatePath = join(entry, candidateName);
-      let stats;
-      try {
-        stats = statSync(candidatePath);
-      } catch (error) {
-        continue;
-      }
-      if (!stats.isFile()) {
+      const candidatePath = pathModule.join(entry, candidateName);
+      if (!isRegularFile(candidatePath)) {
         continue;
       }
       if (!isWindows) {
         try {
-          accessSync(candidatePath, constants.X_OK);
+          fileSystem.accessSync(candidatePath, constants.X_OK);
         } catch (error) {
           continue;
         }
       }
-      const candidateRealPath = toComparablePath(candidatePath);
-      if (
-        excludedRoots.some((root) => isInside(candidateRealPath, root)) ||
-        isInside(candidateRealPath, cwdRealPath)
-      ) {
+      if (isExcluded(comparable(candidatePath))) {
         continue;
       }
       return candidatePath;
@@ -384,48 +414,38 @@ export const resolveCommandPath = (command, options = {}) => {
   return null;
 };
 
-// The detect functions keep their *_CMD overrides, but every command goes
-// through the lookup first and falls back to the given value only when the
-// lookup finds nothing.
-const commandToSpawn = (command) => resolveCommandPath(command) || command;
-
-export const detectJava = () => {
-  let result = spawnSync(
-    commandToSpawn(process.env.JAVA_CMD || "java"),
-    ["-version"],
-    {
-      encoding: "utf-8"
-    }
-  );
-  if (result.status !== 0 || result.error) {
-    return false;
+// Runs command with one version flag after resolving it. A command that does
+// not resolve is not spawned, so the check fails instead of handing a bare
+// name to the operating system.
+const runVersionCheck = (command, args, options = {}) => {
+  const resolved = resolveCommandPath(command, options);
+  if (!resolved) {
+    return null;
   }
-  return true;
+  const result = spawnSync(resolved, args, {
+    encoding: "utf-8"
+  });
+  if (result.status !== 0 || result.error) {
+    return null;
+  }
+  return result;
 };
 
-export const detectPhp = () => {
-  let result = spawnSync(
-    commandToSpawn(process.env.PHP_CMD || "php"),
-    ["--version"],
-    {
-      encoding: "utf-8"
-    }
-  );
-  if (result.status !== 0 || result.error) {
-    return false;
-  }
-  return true;
-};
+export const detectJava = (options = {}) =>
+  runVersionCheck(process.env.JAVA_CMD || "java", ["-version"], options) !==
+  null;
 
-export const detectRuby = (versionNeeded) => {
-  let result = spawnSync(
-    commandToSpawn(process.env.RUBY_CMD || "ruby"),
+export const detectPhp = (options = {}) =>
+  runVersionCheck(process.env.PHP_CMD || "php", ["--version"], options) !==
+  null;
+
+export const detectRuby = (versionNeeded, options = {}) => {
+  const result = runVersionCheck(
+    process.env.RUBY_CMD || "ruby",
     ["--version"],
-    {
-      encoding: "utf-8"
-    }
+    options
   );
-  if (result.status !== 0 || result.error) {
+  if (!result) {
     return false;
   }
   const stdout = result.stdout;
@@ -438,30 +458,13 @@ export const detectRuby = (versionNeeded) => {
   return true;
 };
 
-export const detectScala = () => {
-  let result = spawnSync(
-    commandToSpawn(process.env.SCALA_CMD || "scala"),
-    ["--version"],
-    {
-      encoding: "utf-8"
-    }
-  );
-  if (result.status !== 0 || result.error) {
-    return false;
-  }
-  return true;
-};
+export const detectScala = (options = {}) =>
+  runVersionCheck(process.env.SCALA_CMD || "scala", ["--version"], options) !==
+  null;
 
-export const detectScalac = () => {
-  let result = spawnSync(
-    commandToSpawn(process.env.SCALAC_CMD || "scalac"),
+export const detectScalac = (options = {}) =>
+  runVersionCheck(
+    process.env.SCALAC_CMD || "scalac",
     ["--version"],
-    {
-      encoding: "utf-8"
-    }
-  );
-  if (result.status !== 0 || result.error) {
-    return false;
-  }
-  return true;
-};
+    options
+  ) !== null;

@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, delimiter, sep } from "node:path";
-import { resolveCommandPath } from "../utils.mjs";
+import { resolveCommandPath, searchPathEntries } from "../utils.mjs";
 
 const makeTempDir = () => mkdtempSync(join(tmpdir(), "atom-common-"));
 
@@ -86,22 +86,23 @@ test("a PATH directory under an excluded root is skipped", () => {
   }
 });
 
-test("a PATH directory under the working directory is skipped", () => {
+test("an absolute PATH directory under the working directory is searched", () => {
   const dir = makeTempDir();
   const oldCwd = process.cwd();
   try {
     const localBin = join(dir, "localbin");
     mkdirSync(localBin);
     makeExecutable(localBin, "fakeprog");
+    // A run started from a home directory still finds the tools installed
+    // under it; only the scanned input is excluded.
     process.chdir(dir);
     assert.equal(
       resolveCommandPath("fakeprog", { pathEnv: localBin }),
-      null
-    );
-    process.chdir(oldCwd);
-    assert.equal(
-      resolveCommandPath("fakeprog", { pathEnv: localBin }),
       join(localBin, "fakeprog")
+    );
+    assert.equal(
+      resolveCommandPath("fakeprog", { pathEnv: localBin, excludeRoot: dir }),
+      null
     );
   } finally {
     process.chdir(oldCwd);
@@ -109,33 +110,123 @@ test("a PATH directory under the working directory is skipped", () => {
   }
 });
 
+// A file system of win32 paths held in memory, so the win32 rules run with
+// win32 path semantics on every platform.
+const fakeWindowsFileSystem = (files) => {
+  const byKey = new Map(files.map((f) => [f.toLowerCase(), f]));
+  const missing = (p) => {
+    const error = new Error(`ENOENT: ${p}`);
+    error.code = "ENOENT";
+    return error;
+  };
+  return {
+    statSync: (p) => {
+      if (!byKey.has(p.toLowerCase())) {
+        throw missing(p);
+      }
+      return { isFile: () => true };
+    },
+    accessSync: () => {},
+    realpathSync: (p) => {
+      const found = byKey.get(p.toLowerCase());
+      if (found) {
+        return found;
+      }
+      throw missing(p);
+    }
+  };
+};
+
 test("PATHEXT extensions and the bare name are tried on win32", () => {
+  const fileSystem = fakeWindowsFileSystem([
+    "C:\\tools\\bin\\fakeprog.EXE",
+    "C:\\plain\\fakeprog"
+  ]);
+  const options = { platform: "win32", pathExt: ".COM;.EXE;.BAT;.CMD", fileSystem };
+  assert.equal(
+    resolveCommandPath("fakeprog", { ...options, pathEnv: "C:\\tools\\bin" }),
+    "C:\\tools\\bin\\fakeprog.EXE"
+  );
+  // A file with no extension is found through the bare name.
+  assert.equal(
+    resolveCommandPath("fakeprog", { ...options, pathEnv: "C:\\plain" }),
+    "C:\\plain\\fakeprog"
+  );
+  assert.equal(
+    resolveCommandPath("nosuchprog", { ...options, pathEnv: "C:\\tools\\bin" }),
+    null
+  );
+});
+
+test("a name that carries an extension is tried as given first on win32", () => {
+  const fileSystem = fakeWindowsFileSystem([
+    "C:\\jdk\\bin\\java.exe",
+    "C:\\jdk\\bin\\java.exe.COM"
+  ]);
+  assert.equal(
+    resolveCommandPath("java.exe", {
+      platform: "win32",
+      pathEnv: "C:\\jdk\\bin",
+      pathExt: ".COM;.EXE",
+      fileSystem
+    }),
+    "C:\\jdk\\bin\\java.exe"
+  );
+});
+
+test("quoted and relative win32 PATH entries", () => {
+  const fileSystem = fakeWindowsFileSystem([
+    "C:\\Program Files\\PHP\\php.exe",
+    "C:\\repo\\php.exe"
+  ]);
+  const options = { platform: "win32", pathExt: ".EXE", fileSystem };
+  assert.deepEqual(
+    searchPathEntries('"C:\\Program Files\\PHP";;.;bin;C:tools;\\\\server\\share', "win32"),
+    ["C:\\Program Files\\PHP", "\\\\server\\share"]
+  );
+  assert.equal(
+    resolveCommandPath("php", { ...options, pathEnv: '.;"C:\\Program Files\\PHP"' }),
+    "C:\\Program Files\\PHP\\php.EXE"
+  );
+  // The excluded input is compared without regard to case.
+  assert.equal(
+    resolveCommandPath("php", {
+      ...options,
+      pathEnv: "C:\\repo",
+      excludeRoot: "c:\\REPO"
+    }),
+    null
+  );
+  assert.equal(
+    resolveCommandPath("C:\\Repo\\php.exe", { ...options, excludeRoot: "c:\\repo" }),
+    null
+  );
+  // An input at the root of a drive excludes the whole drive.
+  assert.equal(
+    resolveCommandPath("php", {
+      ...options,
+      pathEnv: '"C:\\Program Files\\PHP"',
+      excludeRoot: "C:\\"
+    }),
+    null
+  );
+});
+
+test("POSIX PATH entries that are empty or relative are dropped", () => {
+  assert.deepEqual(searchPathEntries(":/usr/bin::bin:./x:/opt/bin", "linux"), [
+    "/usr/bin",
+    "/opt/bin"
+  ]);
+});
+
+test("an input at the file system root excludes every PATH directory", () => {
   const dir = makeTempDir();
   try {
     const bin = join(dir, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "fakeprog.EXE"), "");
+    makeExecutable(bin, "fakeprog");
     assert.equal(
-      resolveCommandPath("fakeprog", {
-        platform: "win32",
-        pathEnv: bin,
-        pathExt: ".COM;.EXE;.BAT;.CMD"
-      }),
-      join(bin, "fakeprog.EXE")
-    );
-    // A file with no extension is found through the bare name.
-    const plainBin = join(dir, "plainbin");
-    mkdirSync(plainBin);
-    writeFileSync(join(plainBin, "fakeprog"), "");
-    assert.equal(
-      resolveCommandPath("fakeprog", {
-        platform: "win32",
-        pathEnv: plainBin
-      }),
-      join(plainBin, "fakeprog")
-    );
-    assert.equal(
-      resolveCommandPath("nosuchprog", { platform: "win32", pathEnv: bin }),
+      resolveCommandPath("fakeprog", { pathEnv: bin, excludeRoot: sep }),
       null
     );
   } finally {
