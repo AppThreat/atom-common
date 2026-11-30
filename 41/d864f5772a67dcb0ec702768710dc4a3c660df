@@ -1,0 +1,25 @@
+test/detect.test.mjs
+  s_05adfe6e994e55::t_5c98ba291a2288 58-60
+test/getAllFiles.test.mjs
+  s_05adfe6e994e55::t_62edd740d7e285 34-37,43-58,60,62-80,82,84-106,108,110-124,126,128-149,151,153-167,169,171-191,193,195-213,215,217-236,239,241-264,266,279-300,302
+test/resolveCommandPath.test.mjs
+  s_05adfe6e994e55::t_cef5f6dc73560d 43,142-146,185-188,192-195,208-211,253,264
+utils.mjs
+  s_05adfe6e994e55::t_2bdf8febbe2d5d 112-121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41d864f5772a67dcb0ec702768710dc4a3c660df",
+  "prompts": {},
+  "sessions": {
+    "s_05adfe6e994e55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cede5428-4573-4fb7-bae6-6735f3353900",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
