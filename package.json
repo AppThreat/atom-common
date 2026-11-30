@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "pretty": "prettier --write *.js *.mjs --trailing-comma=none",
-    "lint": "eslint *.mjs *.js"
+    "lint": "eslint *.mjs *.js",
+    "test": "node --test"
   },
   "devDependencies": {},
   "keywords": [
