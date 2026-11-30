@@ -55,8 +55,9 @@ test(
       process.chdir(dir);
       // The empty PATH entry stands for the working directory, which holds
       // the program; the lookup skips it, so nothing is spawned.
-      const found = withEnv({ PHP_CMD: "fakephp", PATH: ":/usr/bin:/bin" }, () =>
-        detectPhp()
+      const found = withEnv(
+        { PHP_CMD: "fakephp", PATH: ":/usr/bin:/bin" },
+        () => detectPhp()
       );
       assert.equal(found, false);
     } finally {

@@ -40,10 +40,7 @@ test("only absolute PATH entries are searched", () => {
       }),
       join(absBin, "fakeprog")
     );
-    assert.equal(
-      resolveCommandPath("fakeprog", { pathEnv: relBin }),
-      null
-    );
+    assert.equal(resolveCommandPath("fakeprog", { pathEnv: relBin }), null);
   } finally {
     process.chdir(oldCwd);
     rmSync(dir, { recursive: true, force: true });
@@ -142,7 +139,11 @@ test("PATHEXT extensions and the bare name are tried on win32", () => {
     "C:\\tools\\bin\\fakeprog.EXE",
     "C:\\plain\\fakeprog"
   ]);
-  const options = { platform: "win32", pathExt: ".COM;.EXE;.BAT;.CMD", fileSystem };
+  const options = {
+    platform: "win32",
+    pathExt: ".COM;.EXE;.BAT;.CMD",
+    fileSystem
+  };
   assert.equal(
     resolveCommandPath("fakeprog", { ...options, pathEnv: "C:\\tools\\bin" }),
     "C:\\tools\\bin\\fakeprog.EXE"
@@ -181,11 +182,17 @@ test("quoted and relative win32 PATH entries", () => {
   ]);
   const options = { platform: "win32", pathExt: ".EXE", fileSystem };
   assert.deepEqual(
-    searchPathEntries('"C:\\Program Files\\PHP";;.;bin;C:tools;\\\\server\\share', "win32"),
+    searchPathEntries(
+      '"C:\\Program Files\\PHP";;.;bin;C:tools;\\\\server\\share',
+      "win32"
+    ),
     ["C:\\Program Files\\PHP", "\\\\server\\share"]
   );
   assert.equal(
-    resolveCommandPath("php", { ...options, pathEnv: '.;"C:\\Program Files\\PHP"' }),
+    resolveCommandPath("php", {
+      ...options,
+      pathEnv: '.;"C:\\Program Files\\PHP"'
+    }),
     "C:\\Program Files\\PHP\\php.EXE"
   );
   // The excluded input is compared without regard to case.
@@ -198,7 +205,10 @@ test("quoted and relative win32 PATH entries", () => {
     null
   );
   assert.equal(
-    resolveCommandPath("C:\\Repo\\php.exe", { ...options, excludeRoot: "c:\\repo" }),
+    resolveCommandPath("C:\\Repo\\php.exe", {
+      ...options,
+      excludeRoot: "c:\\repo"
+    }),
     null
   );
   // An input at the root of a drive excludes the whole drive.
@@ -240,10 +250,7 @@ test("a bare command name resolves through the PATH lookup", () => {
     const bin = join(dir, "bin");
     mkdirSync(bin);
     const prog = makeExecutable(bin, "fakeprog");
-    assert.equal(
-      resolveCommandPath("fakeprog", { pathEnv: bin }),
-      prog
-    );
+    assert.equal(resolveCommandPath("fakeprog", { pathEnv: bin }), prog);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -254,10 +261,7 @@ test("a missing command resolves to null", () => {
   try {
     const bin = join(dir, "bin");
     mkdirSync(bin);
-    assert.equal(
-      resolveCommandPath("no-such-command", { pathEnv: bin }),
-      null
-    );
+    assert.equal(resolveCommandPath("no-such-command", { pathEnv: bin }), null);
     assert.equal(resolveCommandPath("", { pathEnv: bin }), null);
     assert.equal(resolveCommandPath("fakeprog", { pathEnv: "" }), null);
   } finally {

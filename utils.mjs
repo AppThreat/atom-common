@@ -109,7 +109,16 @@ const noteSkippedEntry = (state, entryPath, error) => {
 // walked after the plain tree. Every directory is walked at most once, keyed
 // by its real path, which ends link cycles and stops repeated links to the
 // same directory from multiplying the work.
-const collectFiles = (dir, dirRealPath, entries, extn, regex, ignoreNodeModules, state, result) => {
+const collectFiles = (
+  dir,
+  dirRealPath,
+  entries,
+  extn,
+  regex,
+  ignoreNodeModules,
+  state,
+  result
+) => {
   const isWindows = process.platform === "win32";
   for (const file of entries) {
     if (
