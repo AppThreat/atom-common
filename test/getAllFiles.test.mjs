@@ -5,11 +5,12 @@ import {
   mkdirSync,
   writeFileSync,
   symlinkSync,
+  chmodSync,
   rmSync
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getAllFiles } from "../utils.mjs";
+import { getAllFiles, isPathInside } from "../utils.mjs";
 
 const makeTempDir = () => mkdtempSync(join(tmpdir(), "atom-common-"));
 
@@ -85,17 +86,15 @@ test("a link that stays inside the input is returned", { skip: process.platform 
   }
 });
 
-test("a linked directory inside the input is still descended", { skip: process.platform === "win32" }, () => {
+test("a linked directory inside the input is walked once, under its plain path", { skip: process.platform === "win32" }, () => {
   const dir = makeTempDir();
   try {
     mkdirSync(join(dir, "input", "real"), { recursive: true });
     writeFileSync(join(dir, "input", "real", "b.js"), "");
     symlinkSync(join(dir, "input", "real"), join(dir, "input", "linkeddir"));
     const result = getAllFiles(join(dir, "input"), ".js");
-    assert.deepEqual(sorted(result), sorted([
-      join(dir, "input", "real", "b.js"),
-      join(dir, "input", "linkeddir", "b.js")
-    ]));
+    // The directory is walked once, under its plain spelling.
+    assert.deepEqual(sorted(result), [join(dir, "input", "real", "b.js")]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -148,4 +147,110 @@ test("the input root given as a symlink still works", { skip: process.platform =
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a directory is listed under its plain path when links to it sort first", { skip: process.platform === "win32" }, () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(join(dir, "input", "lib"), { recursive: true });
+    mkdirSync(join(dir, "input", "pkg"), { recursive: true });
+    writeFileSync(join(dir, "input", "lib", "x.js"), "");
+    // "alias" sorts before "lib", and the plain spelling still wins.
+    symlinkSync("lib", join(dir, "input", "alias"));
+    // Links deeper in the tree that lead to the same directory add nothing.
+    symlinkSync("../lib", join(dir, "input", "pkg", "b"));
+    symlinkSync("../lib", join(dir, "input", "pkg", "a"));
+    const result = getAllFiles(join(dir, "input"), ".js");
+    assert.deepEqual(result, [join(dir, "input", "lib", "x.js")]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("repeated links to the same directories are walked once", { skip: process.platform === "win32" }, () => {
+  const dir = makeTempDir();
+  try {
+    const input = join(dir, "input");
+    const depth = 24;
+    for (let i = 0; i <= depth; i++) {
+      mkdirSync(join(input, `d${i}`), { recursive: true });
+    }
+    for (let i = 0; i < depth; i++) {
+      symlinkSync(`../d${i + 1}`, join(input, `d${i}`, "a"));
+      symlinkSync(`../d${i + 1}`, join(input, `d${i}`, "b"));
+    }
+    writeFileSync(join(input, `d${depth}`, "f.js"), "");
+    const result = getAllFiles(input, ".js");
+    assert.deepEqual(result, [join(input, `d${depth}`, "f.js")]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a link into an ignored directory is not followed", { skip: process.platform === "win32" }, () => {
+  const dir = makeTempDir();
+  try {
+    const input = join(dir, "input");
+    mkdirSync(join(input, "node_modules", "pkg"), { recursive: true });
+    mkdirSync(join(input, ".git", "hooks"), { recursive: true });
+    mkdirSync(join(input, "docs"), { recursive: true });
+    mkdirSync(join(input, "src"), { recursive: true });
+    writeFileSync(join(input, "node_modules", "pkg", "index.js"), "");
+    writeFileSync(join(input, ".git", "hooks", "hook.js"), "");
+    writeFileSync(join(input, "docs", "guide.js"), "");
+    writeFileSync(join(input, "src", "a.js"), "");
+    symlinkSync("node_modules", join(input, "vendorjs"));
+    symlinkSync(".git", join(input, "gitview"));
+    symlinkSync("docs", join(input, "manual"));
+    symlinkSync("node_modules/pkg/index.js", join(input, "entry.js"));
+    const result = getAllFiles(input, ".js");
+    assert.deepEqual(result, [join(input, "src", "a.js")]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an input that cannot be resolved or read throws", () => {
+  const dir = makeTempDir();
+  try {
+    assert.throws(() => getAllFiles(join(dir, "missing"), ".js"));
+    writeFileSync(join(dir, "file.js"), "");
+    assert.throws(() => getAllFiles(join(dir, "file.js"), ".js"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unreadable input throws, an unreadable subdirectory is skipped", {
+  skip: process.platform === "win32" || process.getuid?.() === 0
+}, () => {
+  const dir = makeTempDir();
+  try {
+    const input = join(dir, "input");
+    mkdirSync(join(input, "locked"), { recursive: true });
+    writeFileSync(join(input, "a.js"), "");
+    writeFileSync(join(input, "locked", "b.js"), "");
+    chmodSync(join(input, "locked"), 0o000);
+    assert.deepEqual(getAllFiles(input, ".js"), [join(input, "a.js")]);
+    chmodSync(join(input, "locked"), 0o755);
+    chmodSync(input, 0o000);
+    assert.throws(() => getAllFiles(input, ".js"));
+  } finally {
+    chmodSync(join(dir, "input"), 0o755);
+    chmodSync(join(dir, "input", "locked"), 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("containment is decided segment by segment", () => {
+  assert.equal(isPathInside("/a/bc", "/a/b", "linux"), false);
+  assert.equal(isPathInside("/a/b/c", "/a/b", "linux"), true);
+  assert.equal(isPathInside("/a/b", "/a/b", "linux"), true);
+  assert.equal(isPathInside("/etc/passwd", "/", "linux"), true);
+  assert.equal(isPathInside("/A/B/c", "/a/b", "linux"), false);
+  assert.equal(isPathInside("C:\\Repo\\src\\x.js", "c:\\repo", "win32"), true);
+  assert.equal(isPathInside("C:\\RepoX\\x.js", "c:\\repo", "win32"), false);
+  assert.equal(isPathInside("D:\\tools\\php.exe", "C:\\", "win32"), false);
+  assert.equal(isPathInside("c:\\tools\\php.exe", "C:\\", "win32"), true);
+  assert.equal(isPathInside("C:/repo/src", "C:\\repo", "win32"), true);
 });
