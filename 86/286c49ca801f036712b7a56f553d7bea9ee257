@@ -1,0 +1,18 @@
+package.json
+  h_0926447d100ad2 9-10
+test/getAllFiles.test.mjs
+  h_0926447d100ad2 1-151
+utils.mjs
+  h_0926447d100ad2 1-7,31-43,49-51,55-61,71-92,94-111,114,117-119,121-124,128-129,135-161
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "86286c49ca801f036712b7a56f553d7bea9ee257",
+  "prompts": {},
+  "humans": {
+    "h_0926447d100ad2": {
+      "author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
